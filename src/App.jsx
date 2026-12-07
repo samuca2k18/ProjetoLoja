@@ -1099,26 +1099,49 @@ function App() {
     loadData();
   }
 
-  async function handleEnrollmentStatus(enrollment) {
-    if (!enrollment?.id) {
+  async function handleEnrollmentStatus(enrollment, forcePause = false) {
+    if (!enrollment) {
       setError("Matrícula inválida para atualizar o status.");
       return;
     }
 
-    const nextStatus = enrollment.status === "active" ? "paused" : "active";
-    const { error: updateError } = await supabase
-      .from("student_enrollments")
-      .update({ status: nextStatus })
-      .eq("id", enrollment.id);
+    // Suporta tanto matrícula individual quanto grupo (pagamentos/pendências)
+    const isGroup = enrollment.rows && enrollment.rows.length > 0;
+    const targets = isGroup
+      ? enrollment.rows.filter((row) => forcePause ? row.status === "active" : true)
+      : [enrollment];
 
-    if (updateError) {
-      setError(translateError(updateError));
+    if (!targets.length || !targets[0]?.id) {
+      setError("Nenhuma matrícula válida para atualizar.");
       return;
     }
 
-    showToast(
-      `${enrollment.modalityName || "Matrícula"} ${nextStatus === "active" ? "ativada" : "pausada"}.`,
-    );
+    let anyError = null;
+    let didPause = false;
+
+    for (const target of targets) {
+      const nextStatus = forcePause || target.status === "active" ? "paused" : "active";
+      if (nextStatus === "paused") didPause = true;
+
+      const { error: updateError } = await supabase
+        .from("student_enrollments")
+        .update({ status: nextStatus })
+        .eq("id", target.id);
+
+      if (updateError) {
+        anyError = updateError;
+        break;
+      }
+    }
+
+    if (anyError) {
+      setError(translateError(anyError));
+      return;
+    }
+
+    const label = enrollment.studentName || enrollment.modalityName || "Matrícula";
+    const action = didPause ? "congelada — não será cobrada no próximo mês" : "ativada";
+    showToast(`${label} ${action}.`);
     loadData();
   }
 
@@ -1319,6 +1342,7 @@ function App() {
             statusFilter={statusFilter}
             totals={totals}
             onPayment={handlePayment}
+            onEnrollmentStatus={handleEnrollmentStatus}
           />
         )}
 
@@ -1333,6 +1357,7 @@ function App() {
               setPaymentOrigin("pending");
               setView("payments");
             }}
+            onEnrollmentStatus={handleEnrollmentStatus}
           />
         )}
 
@@ -1590,6 +1615,7 @@ function PaymentsView(props) {
             month={props.month}
             isAdmin={props.isAdmin}
             onSelect={props.setSelectedEnrollment}
+            onEnrollmentStatus={props.onEnrollmentStatus}
           />
         </div>
         <aside className="panel sticky-panel" ref={props.paymentPanelRef}>
@@ -1626,7 +1652,7 @@ function PaymentsView(props) {
   );
 }
 
-function PendingView({ isAdmin, month, pendingEnrollments, totals, onSelectEnrollment }) {
+function PendingView({ isAdmin, month, pendingEnrollments, totals, onSelectEnrollment, onEnrollmentStatus }) {
   const today = localDate();
   const dueTodayCount = pendingEnrollments.filter(
     (enrollment) => dueDateFor(month, enrollment.due_day) === today,
@@ -1662,13 +1688,19 @@ function PendingView({ isAdmin, month, pendingEnrollments, totals, onSelectEnrol
             <p>Matrículas ativas sem pagamento lançado em {monthLabel(month)}.</p>
           </div>
         </div>
-        <PendingTable enrollments={pendingEnrollments} isAdmin={isAdmin} month={month} onSelectEnrollment={onSelectEnrollment} />
+        <PendingTable
+          enrollments={pendingEnrollments}
+          isAdmin={isAdmin}
+          month={month}
+          onSelectEnrollment={onSelectEnrollment}
+          onEnrollmentStatus={onEnrollmentStatus}
+        />
       </section>
     </>
   );
 }
 
-function PendingTable({ enrollments, isAdmin, month, onSelectEnrollment }) {
+function PendingTable({ enrollments, isAdmin, month, onSelectEnrollment, onEnrollmentStatus }) {
   if (!enrollments.length) {
     return <EmptyState title="Tudo certo por aqui" text="Não há pendências no mês selecionado." />;
   }
@@ -1704,10 +1736,21 @@ function PendingTable({ enrollments, isAdmin, month, onSelectEnrollment }) {
                   <span className={`badge ${enrollment.paymentStatusClass}`}>{enrollment.paymentStatusLabel}</span>
                 </td>
                 <td>
-                  <button className="table-action primary" onClick={() => onSelectEnrollment(enrollment)}>
-                    {icons.check}
-                    Dar baixa
-                  </button>
+                  <span className="table-actions">
+                    <button className="table-action primary" onClick={() => onSelectEnrollment(enrollment)}>
+                      {icons.check}
+                      Dar baixa
+                    </button>
+                    {onEnrollmentStatus && (
+                      <button
+                        className="table-action secondary"
+                        onClick={() => onEnrollmentStatus(enrollment, true)}
+                        title="Congelar matrícula — não cobra no próximo mês"
+                      >
+                        Congelar
+                      </button>
+                    )}
+                  </span>
                 </td>
               </tr>
             ))}
@@ -1734,6 +1777,15 @@ function PendingTable({ enrollments, isAdmin, month, onSelectEnrollment }) {
                 {icons.check}
                 Dar baixa
               </button>
+              {onEnrollmentStatus && (
+                <button
+                  className="table-action secondary"
+                  onClick={() => onEnrollmentStatus(enrollment, true)}
+                  title="Congelar matrícula — não cobra no próximo mês"
+                >
+                  Congelar
+                </button>
+              )}
             </div>
           </article>
         ))}
@@ -2090,21 +2142,33 @@ function EnrollmentTable({
 
   function renderActions(enrollment) {
     const canPay = enrollment.paymentStatusKey === "pending" || enrollment.paymentStatusKey === "late";
+    const canFreeze = onEnrollmentStatus && (enrollment.status === "active" || (enrollment.rows || []).some((r) => r.status === "active"));
 
     if (context === "payments") {
-      if (canPay) {
-        return (
-          <button className="table-action primary" onClick={() => onSelect(enrollment)}>
-            {icons.check}
-            Dar baixa
-          </button>
-        );
-      }
       return (
-        <span className="muted">
-          {enrollment.paymentStatus?.paid_at
-            ? `Pago em ${formatDate(enrollment.paymentStatus.paid_at)}`
-            : "Sem ação"}
+        <span className="table-actions">
+          {canPay && (
+            <button className="table-action primary" onClick={() => onSelect(enrollment)}>
+              {icons.check}
+              Dar baixa
+            </button>
+          )}
+          {canFreeze && (
+            <button
+              className="table-action secondary"
+              onClick={() => onEnrollmentStatus(enrollment, true)}
+              title="Congelar matrícula — não cobra no próximo mês"
+            >
+              Congelar
+            </button>
+          )}
+          {!canPay && !canFreeze && (
+            <span className="muted">
+              {enrollment.paymentStatus?.paid_at
+                ? `Pago em ${formatDate(enrollment.paymentStatus.paid_at)}`
+                : "Sem ação"}
+            </span>
+          )}
         </span>
       );
     }
