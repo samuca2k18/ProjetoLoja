@@ -1,0 +1,3 @@
+# Sistema interno da escola: nada aqui deve aparecer em buscadores.
+User-agent: *
+Disallow: /
