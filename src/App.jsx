@@ -3018,22 +3018,29 @@ function allocatePaymentItems(total, enrollments) {
   });
 }
 
+// Texto digitado (observação, nome) que começa com = + - @ vira fórmula no Excel.
+// O apóstrofo na frente faz o Excel tratar como texto.
+function csvText(value) {
+  const text = String(value ?? "");
+  return /^[=+\-@\t\r]/.test(text) ? `'${text}` : text;
+}
+
 function exportPaymentsCsv(payments, start, end) {
   const rows = [
     ["Data", "Responsável", "Alunos e modalidades", "Forma", "Valor", "Lançado por", "Observação"],
     ...payments.map((payment) => [
       formatDate(payment.paid_at),
-      paymentPayerLabel(payment),
-      paymentItemsLabel(payment),
+      csvText(paymentPayerLabel(payment)),
+      csvText(paymentItemsLabel(payment)),
       paymentMethodLabel(payment.method),
-      String(payment.amount).replace(".", ","),
-      profileLabel(payment.registered_by_profile),
-      payment.note || "",
+      Number(payment.amount || 0).toFixed(2).replace(".", ","),
+      csvText(profileLabel(payment.registered_by_profile)),
+      csvText(payment.note),
     ]),
   ];
   const csv = rows
     .map((row) => row.map((cell) => `"${String(cell).replaceAll('"', '""')}"`).join(";"))
-    .join("\n");
+    .join("\r\n");
   const blob = new Blob([`\ufeff${csv}`], { type: "text/csv;charset=utf-8" });
   const url = URL.createObjectURL(blob);
   const link = document.createElement("a");
@@ -3042,7 +3049,8 @@ function exportPaymentsCsv(payments, start, end) {
   document.body.appendChild(link);
   link.click();
   link.remove();
-  URL.revokeObjectURL(url);
+  // Revogar na hora pode cancelar o download no Safari e no Firefox.
+  window.setTimeout(() => URL.revokeObjectURL(url), 1000);
 }
 
 function viewTitle(view) {
